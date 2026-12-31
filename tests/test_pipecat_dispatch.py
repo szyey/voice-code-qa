@@ -80,6 +80,8 @@ def test_pipecat_tool_dispatch(tmp_path, monkeypatch, provider):
         finally:
             client = getattr(service, "_client", None)
             if client is not None:
-                await client.close()
+                await bot._close_client(client)
+                assert client.is_closed()
+                await bot._close_client(client)
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=15))

@@ -86,10 +86,14 @@ def test_pipecat_conversation(tmp_path, monkeypatch, capsys):
                 await worker_runner.cancel()
                 await asyncio.wait_for(task, timeout=10)
             finally:
-                await llm._client.close()
+                closed = llm._client.is_closed()
+                if not closed:
+                    await llm._client.close()
+        assert closed
         process.assert_awaited_once()
         mic.close.assert_called_once()
         speaker.close.assert_called_once()
+        audio.terminate.assert_called_once()
 
     errors = []
     sink = bot.logger.add(errors.append, level="ERROR")
@@ -121,3 +125,59 @@ def test_windows_sapi_memory_stream():
         assert voice.voice_name and pcm and len(pcm) % 2 == 0 and any(pcm)
     finally:
         voice.close()
+
+
+@pytest.mark.parametrize("phase", ["audio", "model", "pipeline"])
+def test_startup_failure_closes_acquired_resources(tmp_path, monkeypatch, phase):
+    pytest.importorskip("pipecat")
+    pytest.importorskip("onnxruntime")
+    audio = Mock()
+    open_audio = Mock(return_value=audio)
+    monkeypatch.setitem(sys.modules, "pyaudio", SimpleNamespace(PyAudio=open_audio))
+    from pipecat.transports.local import audio as local
+
+    monkeypatch.setattr(local, "pyaudio", sys.modules["pyaudio"])
+    monkeypatch.setattr(bot, "ROOT", tmp_path)
+    monkeypatch.setattr(bot, "make_stt", Mock())
+    voice = Mock(voice_name="test")
+    monkeypatch.setattr(bot, "_Sapi", Mock(return_value=voice))
+    client = Mock(close=AsyncMock(), is_closed=Mock(return_value=False))
+    model = Mock(return_value=SimpleNamespace(_client=client))
+    monkeypatch.setattr(bot, "make_llm", model)
+    failure = RuntimeError("test failure")
+    if phase == "audio":
+        open_audio.side_effect = failure
+    elif phase == "model":
+        model.side_effect = failure
+    else:
+        from pipecat.audio.vad import silero
+
+        monkeypatch.setattr(silero, "SileroVADAnalyzer", Mock(side_effect=failure))
+    with pytest.raises(RuntimeError, match="test failure"):
+        asyncio.run(bot.run_bot())
+    voice.close.assert_called_once()
+    assert audio.terminate.call_count == int(phase != "audio")
+    assert client.close.await_count == int(phase == "pipeline")
+
+
+@pytest.mark.parametrize("pcm", [b"", bytes(1600), b"\x05"])
+def test_invalid_audio_does_not_turn_into_silence(monkeypatch, pcm):
+    pytest.importorskip("pipecat")
+    from pipecat.frames.frames import ErrorFrame
+
+    voice = Mock(voice_name="test", synth=AsyncMock(return_value=pcm))
+    monkeypatch.setattr(bot, "_Sapi", Mock(return_value=voice))
+
+    async def consume():
+        tts = bot.make_tts()
+        resample = AsyncMock(return_value=b"")
+        tts._resampler = SimpleNamespace(resample=resample)
+        try:
+            frames = [frame async for frame in tts.run_tts("こんにちは", "example")]
+            assert len(frames) == 1 and isinstance(frames[0], ErrorFrame)
+            resample.assert_not_called()
+        finally:
+            await tts.cleanup()
+
+    asyncio.run(consume())
+    voice.close.assert_called_once()

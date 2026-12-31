@@ -108,7 +108,10 @@ def test_missing_model_skips_audio(provider, monkeypatch):
     stt.assert_not_called()
 
 
-@pytest.mark.parametrize("pcm,success", [(b"audio", True), (b"", False), (RuntimeError(), False)])
+@pytest.mark.parametrize("pcm,success", [
+    (b"\x00\x11", True), (b"", False), (b"\x01", False),
+    (bytes(32000), False), (RuntimeError(), False),
+])
 def test_audio_check_closes_sapi(monkeypatch, pcm, success):
     monkeypatch.setattr(bot, "_check_llm", AsyncMock(return_value=True))
     monkeypatch.setattr(bot, "make_stt", Mock())
@@ -163,7 +166,7 @@ def test_cpu_fallback_must_run_inference(monkeypatch, available):
     monkeypatch.setitem(sys.modules, "pipecat.services.whisper.stt", Obj(WhisperSTTService=build))
     monkeypatch.setitem(sys.modules, "pipecat.transcriptions.language", Obj(Language=Obj(JA="ja")))
     monkeypatch.setattr(bot, "_check_llm", AsyncMock(return_value=True))
-    voice = Mock(return_value=Obj(synth=AsyncMock(return_value=b"audio"), voice_name="Japanese", close=Mock()))
+    voice = Mock(return_value=Obj(synth=AsyncMock(return_value=b"\x00\x11"), voice_name="Japanese", close=Mock()))
     monkeypatch.setattr(bot, "_Sapi", voice)
     assert asyncio.run(bot.check()) is available
     assert devices == ["cpu"]
@@ -208,3 +211,21 @@ def test_bounded_read_after_file_grows(monkeypatch, tmp_path):
     monkeypatch.setattr(type(path), "open", Mock(return_value=reader))
     assert bot._read_text(path) is None
     reader.read.assert_called_once_with(11)
+
+
+@pytest.mark.parametrize("already_closed", [True, False])
+def test_close_client_respects_pipecat_cleanup(already_closed):
+    client = Obj(is_closed=lambda: already_closed, close=AsyncMock())
+    asyncio.run(bot._close_client(client))
+    assert client.close.await_count == int(not already_closed)
+
+
+def test_closed_voice_never_uses_another_thread(monkeypatch):
+    monkeypatch.setattr(bot._Sapi, "_init", lambda self: None)
+    voice = bot._Sapi("", 0)
+    voice.close()
+    synth = Mock()
+    monkeypatch.setattr(voice, "_synth", synth)
+    with pytest.raises(RuntimeError, match="終了"):
+        asyncio.run(voice.synth("閉じた後"))
+    synth.assert_not_called()
