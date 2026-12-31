@@ -12,7 +12,6 @@ import bot
 @pytest.fixture(autouse=True)
 def root(tmp_path, monkeypatch):
     monkeypatch.setattr(bot, "ROOT", tmp_path)
-    monkeypatch.setattr(bot, "TOOL_CALLS", 0)
     bot._TEXT_CACHE.clear()
     return tmp_path
 
@@ -176,17 +175,22 @@ def test_timeout(root):
 def test_callback_and_limit(root):
     async def run():
         callback = AsyncMock()
-        params = SimpleNamespace(result_callback=callback)
-        for _ in range(4):
-            await bot.read_file(params, "missing", "bad", None)
-        await bot.list_files(params)
+        llm = bot._QuestionLLM()
+
+        def params(i):
+            llm.question.pending.add(str(i))
+            return SimpleNamespace(result_callback=callback, llm=llm, tool_call_id=str(i))
+
+        for i in range(4):
+            await bot.read_file(params(i), "missing", "bad", None)
+        await bot.list_files(params(4))
         assert callback.await_count == 5
         assert "もっと調べますか" in callback.call_args.args[0]
-        bot.TOOL_CALLS = 0
+        llm.begin_question()
         (root / "code.py").write_text("ok")
-        await bot.read_file(params, "code.py", "bad", 1)
+        await bot.read_file(params(5), "code.py", "bad", 1)
         assert "失敗" in callback.call_args.args[0]
-        await bot.search_code(params, None)
+        await bot.search_code(params(6), None)
         assert "失敗" in callback.call_args.args[0]
     asyncio.run(run())
 

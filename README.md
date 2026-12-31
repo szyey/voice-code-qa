@@ -51,7 +51,8 @@ flowchart LR
 ```powershell
 python -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt -c constraints-windows.txt
+python -m pip check
 copy .env.example .env      # キーを記入(下の「LLMの選び方」)
 python bot.py --check       # キー・LLMの速度・音声認識・日本語音声をまとめて確認
 python bot.py C:\path\to\code
@@ -61,6 +62,12 @@ python bot.py C:\path\to\code
 - 初回は音声認識モデル(約1.6GB)をダウンロードします。
 - NVIDIA GPUがなくても動きます(`.env` に `WHISPER_DEVICE=cpu`、`WHISPER_MODEL=small` 推奨)。
 - 日本語の音声が無い場合は、Windowsの「設定 → 時刻と言語 → 音声」で日本語を追加してください。
+
+### 依存パッケージを更新するとき
+
+`constraints-windows.txt` は Windows x86-64 の CPython 3.11〜3.13 向けです。実行時の Python パッケージの版を固定します。モデル、ドライバー、ビルド用ツールは含みません。
+
+更新を試すときは別の仮想環境で `python -m pip install -r requirements.txt` を実行します。更新する版を決めたら、各 Python で `python -m pip freeze` の結果を比較し、版が異なる行は `python_version` で分けてください。テスト用の依存関係は含めません。新しい環境で上の固定版のインストールと `pip check` をやり直し、下の互換性テストと実機での会話を確認します。
 
 ## LLMの選び方
 
@@ -77,7 +84,7 @@ LLM_PROVIDER=claude
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-`python bot.py --check` が、選んだLLMのモデル一覧と「最初の本文が出るまでの秒数」を表示します。声の会話では、この秒数がそのまま体感の速さです。
+`python bot.py --check` が、選んだLLMのモデル一覧と「最初の本文が出るまでの秒数」を表示します。LLM の本文を3回確認し、音声認識の試験実行（CPU への切り替え時も実施）と、Windows 音声による短い文の合成を試します。全段階で成功した場合の終了コードは 0 です。モデルが見つからない、本文が空、音声が合成できない場合などは 0 以外で終了します。合成音声が空、全て無音、または16ビットのサンプルの途中で切れている場合も失敗とします。マイクとスピーカーの動作は起動後に確かめてください。
 
 ## 速くするための工夫
 
@@ -85,8 +92,8 @@ ANTHROPIC_API_KEY=sk-ant-...
 
 - **思考(reasoning)を切る**: 思考が長いモデルは、本文が出るまで数秒かかり、文字数を思考で使い切って無言になることもありました。OpenCode Goでは `thinking: disabled` を指定します(筆者の環境で、本文まで約0.9秒)。
 - **返答を短くする**: 指示で「最大2文・80文字程度」にしています。声は1文ずつ作って順に再生するので、長い答えはそのまま待ち時間になります。
-- **調べる回数に上限**: 1つの質問で調べるのは4回までです。足りなければ、分かった範囲で答えて「もっと調べますか」と聞きます。
-- **古い調査結果を省く**: 前の質問で読んだコードは、次の質問のとき頭の部分だけ残します。会話が続いても、LLMへの入力が重くなりません。
+- **調べる回数に上限**: 1つの質問で調べるのは並行実行を含めて4回までです。割り込むと、前の質問で開始した調査結果は回答に使いません。足りなければ、分かった範囲で答えて「もっと調べますか」と聞きます。
+- **古い調査結果を省く**: 直近10件の質問を残します。前の質問で読んだコードは冒頭400文字までに短縮します。
 - **声の出だしが欠けないようにする**: しばらく無音のあと、ヘッドホン側が起き上がる間に声の頭が欠けることがあるので、先頭に短い無音を足します。
 
 ## 設定
@@ -97,7 +104,7 @@ ANTHROPIC_API_KEY=sk-ant-...
 | `WHISPER_MODEL` | `large-v3-turbo` | 速さ重視なら `small`。手元のモデルのフォルダも指定可 |
 | `WHISPER_DEVICE` | `auto` | GPUで落ちるときは `cpu` |
 | `TTS_VOICE` | (自動) | Windowsの音声名の一部(例 `Haruka`) |
-| `TTS_RATE` | `2` | 話す速さ。-10〜10 |
+| `TTS_RATE` | `2` | 話す速さ。-10〜10。範囲外は上限か下限に丸め、空欄や整数以外は2を使います。補正時は警告を出します。 |
 | `LOG_LEVEL` | `INFO` | `DEBUG` で各段階の待ち時間が見える |
 
 画面には、聞き取り結果(`あなた: …`)、調べたファイル(`[調査] …`)、返答(`ボット: …`)が時刻つきで出ます。聞き間違いや、どこで時間がかかったかを確認できます。
@@ -124,6 +131,7 @@ ANTHROPIC_API_KEY=sk-ant-...
 ## 制限
 
 - コード検索は文字列・正規表現のみです。意味での検索はしません。
+- 調査結果は1回あたり最大12,000文字です。`read_file` は開始行から最大150行を読み、長い行が途中で切れたときは再開用の行と列を案内します。行と列は1から数えます。
 - ファイル一覧は先頭400件までをLLMに渡します。巨大なリポジトリは、サブフォルダを指定してください。
 - 音声合成はWindows標準の声です。機械的ですが、速さを優先しています。差し替えるときは `make_tts` の部分だけで済みます。
 - 現在はWindowsのみ対応です。
@@ -143,6 +151,22 @@ ruff check .
 ```
 
 Gitが使えないフォルダでは、既定の除外ディレクトリを使います(.gitignoreは適用されません)。
+
+### 調査処理の互換性確認
+
+`python -m pytest -q tests/test_pipecat_dispatch.py` で、Pipecat と各プロバイダーのライブラリを通して調査の上限と割り込みを確認できます。テストではモデルの応答を固定し、実際の API やマイクを使用しません。未導入のプロバイダーはスキップされます。音声の動作は Windows 上で `python bot.py --check` と実際の会話で確認してください。
+
+### 音声処理の互換性確認
+
+セットアップ後に `python -m pip install pytest` を実行し、`python -m pytest -q tests/test_pipecat_audio.py` で挨拶から会話1往復、終了時や起動途中の失敗時の解放までを確認できます。Pipecat に認識済みの文を渡し、マイク、スピーカー、Whisper モデル、LLM の応答、SAPI をテスト用に置き換えます。API キーや音声モデルのダウンロードは不要です。
+
+Windows 標準の音声合成も確認するには、PowerShell で次のテストを実行します。合成結果はメモリに保存し、スピーカーからは再生しません。
+
+```powershell
+$env:VOICE_QA_TEST_SAPI = "1"
+try { python -m pytest -q tests/test_pipecat_audio.py -k windows_sapi }
+finally { Remove-Item Env:VOICE_QA_TEST_SAPI }
+```
 
 ## ライセンス
 
