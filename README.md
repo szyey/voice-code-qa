@@ -51,7 +51,8 @@ flowchart LR
 ```powershell
 python -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt -c constraints-windows.txt
+python -m pip check
 copy .env.example .env      # キーを記入(下の「LLMの選び方」)
 python bot.py --check       # キー・LLMの速度・音声認識・日本語音声をまとめて確認
 python bot.py C:\path\to\code
@@ -61,6 +62,12 @@ python bot.py C:\path\to\code
 - 初回は音声認識モデル(約1.6GB)をダウンロードします。
 - NVIDIA GPUがなくても動きます(`.env` に `WHISPER_DEVICE=cpu`、`WHISPER_MODEL=small` 推奨)。
 - 日本語の音声が無い場合は、Windowsの「設定 → 時刻と言語 → 音声」で日本語を追加してください。
+
+### 依存パッケージを更新するとき
+
+`constraints-windows.txt` は Windows x86-64 の CPython 3.11〜3.13 向けです。実行時の Python パッケージの版を固定します。モデル、ドライバー、ビルド用ツールは含みません。
+
+更新を試すときは別の仮想環境で `python -m pip install -r requirements.txt` を実行します。更新する版を決めたら、各 Python で `python -m pip freeze` の結果を比較し、版が異なる行は `python_version` で分けてください。テスト用の依存関係は含めません。新しい環境で上の固定版のインストールと `pip check` をやり直し、下の互換性テストと実機での会話を確認します。
 
 ## LLMの選び方
 
@@ -148,6 +155,18 @@ Gitが使えないフォルダでは、既定の除外ディレクトリを使�
 ### 調査処理の互換性確認
 
 `python -m pytest -q tests/test_pipecat_dispatch.py` で、Pipecat と各プロバイダーのライブラリを通して調査の上限と割り込みを確認できます。テストではモデルの応答を固定し、実際の API やマイクを使用しません。未導入のプロバイダーはスキップされます。音声の動作は Windows 上で `python bot.py --check` と実際の会話で確認してください。
+
+### 音声処理の互換性確認
+
+セットアップ後に `python -m pip install pytest` を実行し、`python -m pytest -q tests/test_pipecat_audio.py` で挨拶から会話1往復、終了時の解放までを確認できます。Pipecat に認識済みの文を渡し、マイク、スピーカー、Whisper モデル、LLM の応答、SAPI をテスト用に置き換えます。API キーや音声モデルのダウンロードは不要です。
+
+Windows 標準の音声合成も確認するには、PowerShell で次のテストを実行します。合成結果はメモリに保存し、スピーカーからは再生しません。
+
+```powershell
+$env:VOICE_QA_TEST_SAPI = "1"
+try { python -m pytest -q tests/test_pipecat_audio.py -k windows_sapi }
+finally { Remove-Item Env:VOICE_QA_TEST_SAPI }
+```
 
 ## ライセンス
 
